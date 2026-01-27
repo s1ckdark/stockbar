@@ -77,8 +77,13 @@ struct MenuBarContentView: View {
                     let pl = (price - holding.costBasis) * holding.shares
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(ticker)
-                                .font(.headline)
+                            HStack(spacing: 6) {
+                                Text(ticker)
+                                    .font(.headline)
+                                Text("$\(price, specifier: "%.2f")")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                            }
                             Text("\(holding.shares, specifier: "%.2f")주 @ $\(holding.costBasis, specifier: "%.2f")")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)

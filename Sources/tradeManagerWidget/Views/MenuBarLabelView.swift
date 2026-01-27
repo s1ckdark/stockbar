@@ -5,7 +5,7 @@ struct MenuBarLabelView: View {
 
     var body: some View {
         let total = viewModel.totalValue()
-        let formatted = viewModel.formatAmount(total)
+        let formatted = viewModel.formatAmountCompact(total)
         HStack(spacing: 6) {
             Image(systemName: "chart.line.uptrend.xyaxis")
             Text(formatted)

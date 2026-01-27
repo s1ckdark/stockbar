@@ -10,6 +10,15 @@ enum CurrencyFormatter {
         return formatter
     }()
 
+    static let usdCompact: NumberFormatter = {
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .currency
+        formatter.currencyCode = "USD"
+        formatter.currencySymbol = "$"
+        formatter.maximumFractionDigits = 0
+        return formatter
+    }()
+
     static let krw: NumberFormatter = {
         let formatter = NumberFormatter()
         formatter.numberStyle = .currency

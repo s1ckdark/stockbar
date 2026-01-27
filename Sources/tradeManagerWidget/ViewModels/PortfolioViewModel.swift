@@ -141,6 +141,20 @@ final class PortfolioViewModel: ObservableObject {
         }
     }
 
+    /// Formats amount compactly (no decimals) for menu bar label
+    func formatAmountCompact(_ usdAmount: Double) -> String {
+        switch displayCurrency {
+        case .usd:
+            return CurrencyFormatter.usdCompact.string(from: usdAmount)
+        case .krw:
+            return CurrencyFormatter.krw.string(from: toKRW(usdAmount))
+        case .both:
+            let usd = CurrencyFormatter.usdCompact.string(from: usdAmount)
+            let krw = CurrencyFormatter.krw.string(from: toKRW(usdAmount))
+            return "\(usd) / \(krw)"
+        }
+    }
+
     /// Fetches current USD to KRW exchange rate
     func refreshExchangeRate() async {
         do {
