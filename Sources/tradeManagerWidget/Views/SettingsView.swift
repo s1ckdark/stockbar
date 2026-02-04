@@ -4,6 +4,25 @@ struct SettingsView: View {
     @ObservedObject var viewModel: PortfolioViewModel
 
     var body: some View {
+        TabView {
+            SettingsTab(viewModel: viewModel)
+                .tabItem {
+                    Label("Settings", systemImage: "gear")
+                }
+
+            HoldingsTab(viewModel: viewModel)
+                .tabItem {
+                    Label("Holdings", systemImage: "list.bullet")
+                }
+        }
+        .frame(width: 460, height: 520)
+    }
+}
+
+private struct SettingsTab: View {
+    @ObservedObject var viewModel: PortfolioViewModel
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             GroupBox("Finnhub API") {
                 VStack(alignment: .leading, spacing: 8) {
@@ -32,32 +51,27 @@ struct SettingsView: View {
                 .padding(.top, 4)
             }
 
-            GroupBox("Holdings") {
+            GroupBox("AI Trend Prediction") {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Drag ≡ to reorder. Ticker = symbol, Shares = count, Cost = avg price.")
+                    Toggle("Enable Predictions", isOn: $viewModel.predictionsEnabled)
+                    TextField("Server URL", text: $viewModel.predictionServerURL)
+                        .disabled(!viewModel.predictionsEnabled)
+                    HStack {
+                        Circle()
+                            .fill(viewModel.predictionServerAvailable ? .green : .red)
+                            .frame(width: 8, height: 8)
+                        Text(viewModel.predictionServerAvailable ? "Connected" : "Offline")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Test Connection") {
+                            Task { await viewModel.checkPredictionServer() }
+                        }
+                        .disabled(!viewModel.predictionsEnabled)
+                    }
+                    Text("DQN model predicts trend probability based on technical indicators")
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                    List {
-                        ForEach($viewModel.holdings) { $holding in
-                            HoldingRow(holding: $holding)
-                        }
-                        .onDelete { indexSet in
-                            viewModel.holdings.remove(atOffsets: indexSet)
-                        }
-                        .onMove { source, destination in
-                            viewModel.holdings.move(fromOffsets: source, toOffset: destination)
-                        }
-                    }
-                    .frame(height: 240)
-
-                    HStack {
-                        Button("Add Holding") {
-                            viewModel.holdings.append(Holding(ticker: "", shares: 0, costBasis: 0))
-                        }
-                        Button("Normalize Tickers") {
-                            viewModel.normalizeHoldings()
-                        }
-                    }
                 }
                 .padding(.top, 4)
             }
@@ -65,12 +79,49 @@ struct SettingsView: View {
             Spacer()
         }
         .padding(16)
-        .frame(width: 460, height: 520)
+    }
+}
+
+private struct HoldingsTab: View {
+    @ObservedObject var viewModel: PortfolioViewModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Drag ≡ to reorder • Click 🗑 to delete")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            List {
+                ForEach(Array(viewModel.holdings.enumerated()), id: \.element.id) { index, _ in
+                    HoldingRow(
+                        holding: $viewModel.holdings[index],
+                        onDelete: {
+                            viewModel.holdings.remove(at: index)
+                        }
+                    )
+                }
+                .onMove { source, destination in
+                    viewModel.holdings.move(fromOffsets: source, toOffset: destination)
+                }
+            }
+            .frame(maxHeight: .infinity)
+
+            HStack {
+                Button("Add Holding") {
+                    viewModel.holdings.append(Holding(ticker: "", shares: 0, costBasis: 0))
+                }
+                Button("Normalize Tickers") {
+                    viewModel.normalizeHoldings()
+                }
+            }
+        }
+        .padding(16)
     }
 }
 
 private struct HoldingRow: View {
     @Binding var holding: Holding
+    var onDelete: () -> Void
 
     var body: some View {
         HStack(spacing: 8) {
@@ -81,9 +132,14 @@ private struct HoldingRow: View {
                 .autocorrectionDisabled()
                 .frame(width: 80)
             TextField("Shares", value: $holding.shares, format: .number)
-                .frame(width: 100)
+                .frame(width: 80)
             TextField("Cost", value: $holding.costBasis, format: .number)
-                .frame(width: 100)
+                .frame(width: 80)
+            Button(action: onDelete) {
+                Image(systemName: "trash")
+                    .foregroundStyle(.red)
+            }
+            .buttonStyle(.plain)
         }
     }
 }

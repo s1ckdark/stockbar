@@ -14,7 +14,11 @@ struct MenuBarContentView: View {
         .padding(12)
         .frame(minWidth: 320)
         .onAppear {
-            Task { await viewModel.refreshQuotes() }
+            Task {
+                await viewModel.refreshQuotes()
+                await viewModel.checkPredictionServer()
+                await viewModel.refreshPredictions()
+            }
         }
     }
 
@@ -75,6 +79,7 @@ struct MenuBarContentView: View {
                     let price = viewModel.priceByTicker[ticker] ?? 0
                     let value = holding.shares * price
                     let pl = (price - holding.costBasis) * holding.shares
+                    let prediction = viewModel.predictionByTicker[ticker]
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
                             HStack(spacing: 6) {
@@ -83,10 +88,23 @@ struct MenuBarContentView: View {
                                 Text("$\(price, specifier: "%.2f")")
                                     .font(.subheadline)
                                     .foregroundStyle(.secondary)
+                                // Prediction badge
+                                if let prediction {
+                                    predictionBadge(prediction)
+                                }
                             }
-                            Text("\(holding.shares, specifier: "%.2f")주 @ $\(holding.costBasis, specifier: "%.2f")")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                            HStack(spacing: 8) {
+                                Text("\(holding.shares, specifier: "%.2f")주 @ $\(holding.costBasis, specifier: "%.2f")")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                // Daily change from prediction
+                                if let prediction {
+                                    let change = prediction.indicators.dailyChange
+                                    Text("\(change >= 0 ? "+" : "")\(change, specifier: "%.1f")%")
+                                        .font(.caption)
+                                        .foregroundStyle(change >= 0 ? .green : .red)
+                                }
+                            }
                         }
                         Spacer()
                         VStack(alignment: .trailing, spacing: 2) {
@@ -101,10 +119,51 @@ struct MenuBarContentView: View {
         }
     }
 
+    /// Prediction probability badge
+    private func predictionBadge(_ prediction: PredictionResult) -> some View {
+        let prob = prediction.probability
+        let signal = prediction.signal
+
+        return HStack(spacing: 2) {
+            Text(signal.arrow)
+            Text("\(Int(prob))%")
+        }
+        .font(.caption.bold())
+        .padding(.horizontal, 4)
+        .padding(.vertical, 1)
+        .background(badgeColor(for: signal).opacity(0.2))
+        .foregroundStyle(badgeColor(for: signal))
+        .cornerRadius(4)
+    }
+
+    private func badgeColor(for signal: TrendSignal) -> Color {
+        switch signal {
+        case .bullish: return .green
+        case .bearish: return .red
+        case .neutral: return .gray
+        }
+    }
+
     private var controlsSection: some View {
         VStack(alignment: .leading, spacing: 8) {
+            // AI prediction server status
+            if viewModel.predictionsEnabled {
+                HStack {
+                    Circle()
+                        .fill(viewModel.predictionServerAvailable ? .green : .red)
+                        .frame(width: 8, height: 8)
+                    Text(viewModel.predictionServerAvailable ? "AI Server Connected" : "AI Server Offline")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
             Button("Refresh Now") {
-                Task { await viewModel.refreshQuotes() }
+                Task {
+                    await viewModel.refreshQuotes()
+                    await viewModel.checkPredictionServer()
+                    await viewModel.refreshPredictions()
+                }
             }
             SettingsLink {
                 Text("Edit Holdings & API Settings")

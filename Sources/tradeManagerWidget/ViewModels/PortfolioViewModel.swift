@@ -25,9 +25,11 @@ final class PortfolioViewModel: ObservableObject {
         }
     }
     @Published var priceByTicker: [String: Double] = [:]
+    @Published var predictionByTicker: [String: PredictionResult] = [:]
     @Published var lastUpdated: Date?
     @Published var statusMessage: String?
     @Published var usdToKrwRate: Double = 1350.0  // Default fallback rate
+    @Published var predictionServerAvailable: Bool = false
 
     @Published var apiKey: String = "" {
         didSet {
@@ -41,6 +43,20 @@ final class PortfolioViewModel: ObservableObject {
         }
     }
 
+    @Published var predictionServerURL: String = "http://localhost:8000" {
+        didSet {
+            Task { @MainActor in self.saveSetting(self.predictionServerURL, forKey: Keys.predictionServerURL) }
+        }
+    }
+
+    @Published var predictionsEnabled: Bool = true {
+        didSet {
+            Task { @MainActor in
+                UserDefaults.standard.set(self.predictionsEnabled, forKey: Keys.predictionsEnabled)
+            }
+        }
+    }
+
     private var timer: Timer?
 
     init() {
@@ -50,17 +66,28 @@ final class PortfolioViewModel: ObservableObject {
            let currency = DisplayCurrency(rawValue: savedCurrency) {
             displayCurrency = currency
         }
+        predictionServerURL = loadSetting(forKey: Keys.predictionServerURL) ?? "http://localhost:8000"
+        predictionsEnabled = UserDefaults.standard.bool(forKey: Keys.predictionsEnabled)
+        // Default to true if not set
+        if UserDefaults.standard.object(forKey: Keys.predictionsEnabled) == nil {
+            predictionsEnabled = true
+        }
         startAutoRefresh()
         Task {
             await refreshExchangeRate()
             await refreshQuotes()
+            await checkPredictionServer()
+            await refreshPredictions()
         }
     }
 
     func startAutoRefresh() {
         timer?.invalidate()
         timer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
-            Task { await self?.refreshQuotes() }
+            Task {
+                await self?.refreshQuotes()
+                await self?.refreshPredictions()
+            }
         }
         timer?.tolerance = 5
     }
@@ -166,6 +193,32 @@ final class PortfolioViewModel: ObservableObject {
         }
     }
 
+    /// Checks if the prediction server is available
+    func checkPredictionServer() async {
+        let api = PredictionAPI(baseURL: predictionServerURL)
+        predictionServerAvailable = await api.healthCheck()
+    }
+
+    /// Fetches trend predictions for all holdings
+    func refreshPredictions() async {
+        guard predictionsEnabled else { return }
+        guard predictionServerAvailable else {
+            // Silently skip if server not available
+            return
+        }
+
+        let tickers = holdings.map { $0.normalizedTicker }
+        guard !tickers.isEmpty else { return }
+
+        do {
+            let api = PredictionAPI(baseURL: predictionServerURL)
+            let predictions = try await api.fetchPredictions(tickers: tickers)
+            predictionByTicker = predictions
+        } catch {
+            print("Prediction fetch failed: \(error)")
+        }
+    }
+
     private func loadHoldings() {
         guard let data = UserDefaults.standard.data(forKey: Keys.holdings) else {
             holdings = []
@@ -208,4 +261,6 @@ private enum Keys {
     static let holdings = "holdings"
     static let apiKey = "finnhubApiKey"
     static let displayCurrency = "displayCurrency"
+    static let predictionServerURL = "predictionServerURL"
+    static let predictionsEnabled = "predictionsEnabled"
 }
