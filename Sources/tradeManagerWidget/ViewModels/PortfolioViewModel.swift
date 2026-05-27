@@ -25,6 +25,7 @@ final class PortfolioViewModel: ObservableObject {
         }
     }
     @Published var priceByTicker: [String: Double] = [:]
+    @Published var quoteByTicker: [String: StockQuote] = [:]
     @Published var predictionByTicker: [String: PredictionResult] = [:]
     @Published var lastUpdated: Date?
     @Published var statusMessage: String?
@@ -34,6 +35,14 @@ final class PortfolioViewModel: ObservableObject {
     @Published var apiKey: String = "" {
         didSet {
             Task { @MainActor in self.saveSetting(self.apiKey, forKey: Keys.apiKey) }
+        }
+    }
+
+    @Published var selectedProviderType: StockQuoteProviderType = .finnhub {
+        didSet {
+            Task { @MainActor in
+                self.saveSetting(self.selectedProviderType.rawValue, forKey: Keys.providerType)
+            }
         }
     }
 
@@ -57,11 +66,20 @@ final class PortfolioViewModel: ObservableObject {
         }
     }
 
+    /// The currently active provider, rebuilt when provider type or API key changes
+    var currentProvider: StockQuoteProvider {
+        selectedProviderType.makeProvider(apiKey: apiKey)
+    }
+
     private var timer: Timer?
 
     init() {
         loadHoldings()
         apiKey = loadSetting(forKey: Keys.apiKey) ?? ""
+        if let savedProvider = loadSetting(forKey: Keys.providerType),
+           let provider = StockQuoteProviderType(rawValue: savedProvider) {
+            selectedProviderType = provider
+        }
         if let savedCurrency = loadSetting(forKey: Keys.displayCurrency),
            let currency = DisplayCurrency(rawValue: savedCurrency) {
             displayCurrency = currency
@@ -104,23 +122,25 @@ final class PortfolioViewModel: ObservableObject {
             return
         }
 
-        guard !apiKey.isEmpty else {
-            statusMessage = "Finnhub API key required"
+        let provider = currentProvider
+        if provider.requiresAPIKey && apiKey.isEmpty {
+            statusMessage = "\(provider.displayName) API key required"
             return
         }
 
         do {
-            let api = FinnhubAPI(apiKey: apiKey)
-            let quotes = try await api.fetchQuotes(tickers: tickers)
+            let quotes = try await provider.fetchQuotes(tickers: tickers)
             var nextPrices: [String: Double] = [:]
+            var nextQuotes: [String: StockQuote] = [:]
             for (ticker, quote) in quotes {
-                // Use current price (c), fallback to previous close (pc)
-                let price = quote.c > 0 ? quote.c : quote.pc
+                let price = quote.price > 0 ? quote.price : quote.previousClose
                 if price > 0 {
                     nextPrices[ticker] = price
+                    nextQuotes[ticker] = quote
                 }
             }
             priceByTicker = nextPrices
+            quoteByTicker = nextQuotes
             lastUpdated = Date()
             statusMessage = nil
         } catch {
@@ -260,6 +280,7 @@ final class PortfolioViewModel: ObservableObject {
 private enum Keys {
     static let holdings = "holdings"
     static let apiKey = "finnhubApiKey"
+    static let providerType = "stockQuoteProviderType"
     static let displayCurrency = "displayCurrency"
     static let predictionServerURL = "predictionServerURL"
     static let predictionsEnabled = "predictionsEnabled"
