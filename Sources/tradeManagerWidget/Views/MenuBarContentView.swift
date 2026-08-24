@@ -88,6 +88,15 @@ struct MenuBarContentView: View {
                                 Text("$\(price, specifier: "%.2f")")
                                     .font(.subheadline)
                                     .foregroundStyle(.secondary)
+                                if let q = viewModel.quoteByTicker[ticker], q.isExtendedHours {
+                                    Text("EXT")
+                                        .font(.system(size: 8, weight: .bold))
+                                        .padding(.horizontal, 3)
+                                        .padding(.vertical, 1)
+                                        .background(Color.purple.opacity(0.2))
+                                        .foregroundStyle(.purple)
+                                        .cornerRadius(3)
+                                }
                                 // Prediction badge
                                 if let prediction {
                                     predictionBadge(prediction)

@@ -15,7 +15,7 @@ struct SettingsView: View {
                     Label("Holdings", systemImage: "list.bullet")
                 }
         }
-        .frame(width: 460, height: 520)
+        .frame(width: 460, height: 580)
     }
 }
 
@@ -24,12 +24,39 @@ private struct SettingsTab: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            GroupBox("Finnhub API") {
+            GroupBox("Stock Data Provider") {
                 VStack(alignment: .leading, spacing: 8) {
-                    SecureField("API Key", text: $viewModel.apiKey)
-                    Text("Get your free API key at finnhub.io")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    Picker("Provider", selection: $viewModel.selectedProviderType) {
+                        ForEach(StockQuoteProviderType.allCases) { provider in
+                            Text("\(provider.label) — \(provider.subtitle)").tag(provider)
+                        }
+                    }
+
+                    if viewModel.currentProvider.requiresAPIKey {
+                        HStack {
+                            SecureField("API Key", text: $viewModel.apiKey)
+                            Button("Save") {
+                                viewModel.saveAPIKey()
+                            }
+                        }
+                        Text(viewModel.currentProvider.apiKeyHint)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text(viewModel.currentProvider.apiKeyHint)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    if viewModel.currentProvider.supportsExtendedHours {
+                        Label("Extended hours supported", systemImage: "clock.badge.checkmark")
+                            .font(.caption)
+                            .foregroundStyle(.green)
+                    } else {
+                        Label("Regular hours only", systemImage: "clock")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                    }
                 }
                 .padding(.top, 4)
             }
