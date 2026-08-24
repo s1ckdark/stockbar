@@ -2,12 +2,21 @@ import Foundation
 
 /// Yahoo Finance chart API (unofficial) — includes pre/post-market data, no API key required
 struct YahooFinanceProvider: StockQuoteProvider {
+    private let session: URLSession
+    private let baseURL: URL
+
     var displayName: String { "Yahoo Finance" }
     var requiresAPIKey: Bool { false }
     var apiKeyHint: String { "No API key required (unofficial)" }
     var supportsExtendedHours: Bool { true }
 
-    private let baseURL = "https://query1.finance.yahoo.com/v8/finance/chart"
+    init(
+        session: URLSession = .shared,
+        baseURL: URL = URL(string: "https://query1.finance.yahoo.com/v8/finance/chart")!
+    ) {
+        self.session = session
+        self.baseURL = baseURL
+    }
 
     func fetchQuotes(tickers: [String]) async throws -> [String: StockQuote] {
         let cleaned = tickers
@@ -31,7 +40,10 @@ struct YahooFinanceProvider: StockQuoteProvider {
     }
 
     private func fetchSingle(symbol: String) async throws -> StockQuote {
-        var components = URLComponents(string: "\(baseURL)/\(symbol)")
+        var components = URLComponents(
+            url: baseURL.appendingPathComponent(symbol),
+            resolvingAgainstBaseURL: false
+        )
         components?.queryItems = [
             URLQueryItem(name: "interval", value: "1d"),
             URLQueryItem(name: "range", value: "1d"),
@@ -45,7 +57,7 @@ struct YahooFinanceProvider: StockQuoteProvider {
         request.timeoutInterval = 15
         request.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await session.data(for: request)
         if let http = response as? HTTPURLResponse, http.statusCode >= 400 {
             throw StockQuoteProviderError.httpError(
                 statusCode: http.statusCode,
@@ -59,23 +71,35 @@ struct YahooFinanceProvider: StockQuoteProvider {
             throw StockQuoteProviderError.invalidSymbol(symbol)
         }
 
-        let price = meta.regularMarketPrice ?? 0
-        let prePost = meta.preMarketPrice ?? meta.postMarketPrice
-        let currentPrice = prePost ?? price
-        let isExtended = prePost != nil
-
-        guard currentPrice > 0 else {
+        let candidates = [
+            YahooPriceCandidate(
+                price: meta.regularMarketPrice,
+                timestamp: meta.regularMarketTime,
+                isExtendedHours: false
+            ),
+            YahooPriceCandidate(
+                price: meta.preMarketPrice,
+                timestamp: meta.preMarketTime,
+                isExtendedHours: true
+            ),
+            YahooPriceCandidate(
+                price: meta.postMarketPrice,
+                timestamp: meta.postMarketTime,
+                isExtendedHours: true
+            ),
+        ].compactMap { $0.validated }
+        guard let current = candidates.max(by: { $0.timestamp < $1.timestamp }) else {
             throw StockQuoteProviderError.invalidSymbol(symbol)
         }
 
         return StockQuote(
-            price: currentPrice,
+            price: current.price,
             previousClose: meta.chartPreviousClose ?? meta.previousClose ?? 0,
             high: meta.regularMarketDayHigh ?? 0,
             low: meta.regularMarketDayLow ?? 0,
             open: meta.regularMarketOpen ?? 0,
-            timestamp: Date(),
-            isExtendedHours: isExtended
+            timestamp: Date(timeIntervalSince1970: TimeInterval(current.timestamp)),
+            isExtendedHours: current.isExtendedHours
         )
     }
 }
@@ -96,11 +120,25 @@ private struct YahooChartResult: Decodable {
 
 private struct YahooChartMeta: Decodable {
     let regularMarketPrice: Double?
+    let regularMarketTime: Int?
     let previousClose: Double?
     let chartPreviousClose: Double?
     let regularMarketDayHigh: Double?
     let regularMarketDayLow: Double?
     let regularMarketOpen: Double?
     let preMarketPrice: Double?
+    let preMarketTime: Int?
     let postMarketPrice: Double?
+    let postMarketTime: Int?
+}
+
+private struct YahooPriceCandidate {
+    let price: Double?
+    let timestamp: Int?
+    let isExtendedHours: Bool
+
+    var validated: (price: Double, timestamp: Int, isExtendedHours: Bool)? {
+        guard let price, price > 0, let timestamp, timestamp > 0 else { return nil }
+        return (price, timestamp, isExtendedHours)
+    }
 }

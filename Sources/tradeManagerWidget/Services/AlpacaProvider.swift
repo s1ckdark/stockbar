@@ -4,26 +4,41 @@ import Foundation
 /// API key format: "KEY_ID:SECRET_KEY" (both parts needed)
 struct AlpacaProvider: StockQuoteProvider {
     let apiKey: String
+    private let session: URLSession
+    private let baseURL: URL
+    private let now: @Sendable () -> Date
 
     var displayName: String { "Alpaca" }
     var requiresAPIKey: Bool { true }
-    var apiKeyHint: String { "Enter as KEY_ID:SECRET_KEY — get free keys at alpaca.markets" }
+    var apiKeyHint: String {
+        "Enter KEY_ID:SECRET_KEY — free tier mixes real-time and delayed market feeds"
+    }
     var supportsExtendedHours: Bool { true }
 
-    private let baseURL = "https://data.alpaca.markets/v2/stocks"
-
-    init(apiKey: String) {
+    init(
+        apiKey: String,
+        session: URLSession = .shared,
+        baseURL: URL = URL(string: "https://data.alpaca.markets/v2/stocks")!,
+        now: @escaping @Sendable () -> Date = Date.init
+    ) {
         self.apiKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.session = session
+        self.baseURL = baseURL
+        self.now = now
     }
 
     private var keyID: String {
         let parts = apiKey.split(separator: ":", maxSplits: 1)
-        return parts.first.map(String.init) ?? ""
+        return parts.first
+            .map(String.init)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     }
 
     private var secretKey: String {
         let parts = apiKey.split(separator: ":", maxSplits: 1)
-        return parts.count > 1 ? String(parts[1]) : ""
+        return parts.count > 1
+            ? String(parts[1]).trimmingCharacters(in: .whitespacesAndNewlines)
+            : ""
     }
 
     func fetchQuotes(tickers: [String]) async throws -> [String: StockQuote] {
@@ -37,10 +52,14 @@ struct AlpacaProvider: StockQuoteProvider {
 
         // Alpaca snapshot endpoint supports multiple symbols
         let symbols = cleaned.joined(separator: ",")
-        var components = URLComponents(string: "\(baseURL)/snapshots")
+        let feed = Self.marketDataFeed(at: now())
+        var components = URLComponents(
+            url: baseURL.appendingPathComponent("snapshots"),
+            resolvingAgainstBaseURL: false
+        )
         components?.queryItems = [
             URLQueryItem(name: "symbols", value: symbols),
-            URLQueryItem(name: "feed", value: "iex"),
+            URLQueryItem(name: "feed", value: feed),
         ]
         guard let url = components?.url else {
             throw StockQuoteProviderError.invalidURL
@@ -51,7 +70,7 @@ struct AlpacaProvider: StockQuoteProvider {
         request.setValue(keyID, forHTTPHeaderField: "APCA-API-KEY-ID")
         request.setValue(secretKey, forHTTPHeaderField: "APCA-API-SECRET-KEY")
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await session.data(for: request)
         if let http = response as? HTTPURLResponse, http.statusCode >= 400 {
             throw StockQuoteProviderError.httpError(
                 statusCode: http.statusCode,
@@ -66,17 +85,20 @@ struct AlpacaProvider: StockQuoteProvider {
         var results: [String: StockQuote] = [:]
         for (symbol, snapshot) in snapshots {
             let trade = snapshot.latestTrade
+            let quote = snapshot.latestQuote
             let bar = snapshot.dailyBar
             let prevBar = snapshot.prevDailyBar
 
-            let price = trade?.p ?? bar?.c ?? 0
+            let indicativePrice = quote?.midpoint
+            let usesIndicativePrice = feed == "overnight" && indicativePrice != nil
+            let price = (usesIndicativePrice ? indicativePrice : nil) ?? trade?.p ?? bar?.c ?? 0
             guard price > 0 else { continue }
 
-            let isExtended: Bool = {
-                guard let conditions = trade?.c else { return false }
-                // Alpaca condition codes for extended hours: "T" = form-T (extended)
-                return conditions.contains("T")
-            }()
+            let conditions = trade?.c ?? []
+            let isExtended = feed != "iex"
+                || conditions.contains("T")
+                || conditions.contains("U")
+            let timestampText = usesIndicativePrice ? quote?.t : trade?.t
 
             results[symbol.uppercased()] = StockQuote(
                 price: price,
@@ -84,7 +106,7 @@ struct AlpacaProvider: StockQuoteProvider {
                 high: bar?.h ?? 0,
                 low: bar?.l ?? 0,
                 open: bar?.o ?? 0,
-                timestamp: trade?.t.flatMap { parseISO8601($0) } ?? Date(),
+                timestamp: timestampText.flatMap { parseISO8601($0) } ?? Date(),
                 isExtendedHours: isExtended
             )
         }
@@ -96,14 +118,60 @@ struct AlpacaProvider: StockQuoteProvider {
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         return formatter.date(from: string) ?? ISO8601DateFormatter().date(from: string)
     }
+
+    static func isOvernightSession(at date: Date) -> Bool {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "America/New_York")!
+        let weekday = calendar.component(.weekday, from: date)
+        let hour = calendar.component(.hour, from: date)
+
+        switch weekday {
+        case 1: return hour >= 20
+        case 2...5: return hour < 4 || hour >= 20
+        case 6: return hour < 4
+        default: return false
+        }
+    }
+
+    static func marketDataFeed(at date: Date) -> String {
+        if isOvernightSession(at: date) { return "overnight" }
+
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "America/New_York")!
+        let weekday = calendar.component(.weekday, from: date)
+        let hour = calendar.component(.hour, from: date)
+        let isWeekday = (2...6).contains(weekday)
+        let needsFullMarketCoverage = (4..<8).contains(hour) || (17..<20).contains(hour)
+        return isWeekday && needsFullMarketCoverage ? "delayed_sip" : "iex"
+    }
 }
 
 // MARK: - Alpaca JSON structures
 
 private struct AlpacaSnapshot: Decodable {
     let latestTrade: AlpacaTrade?
+    let latestQuote: AlpacaQuote?
     let dailyBar: AlpacaBar?
     let prevDailyBar: AlpacaBar?
+}
+
+private struct AlpacaQuote: Decodable {
+    let bp: Double?
+    let ap: Double?
+    let t: String?
+
+    var midpoint: Double? {
+        switch (bp, ap) {
+        case let (bid?, ask?) where bid > 0 && ask > 0:
+            return (bid + ask) / 2
+        case let (bid?, _) where bid > 0:
+            return bid
+        case let (_, ask?) where ask > 0:
+            return ask
+        default:
+            return nil
+        }
+    }
 }
 
 private struct AlpacaTrade: Decodable {

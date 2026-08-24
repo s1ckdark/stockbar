@@ -12,7 +12,14 @@ let package = Package(
         // Targets are the basic building blocks of a package, defining a module or a test suite.
         // Targets can depend on other targets in this package and products from dependencies.
         .executableTarget(
-            name: "tradeManagerWidget"
+            name: "tradeManagerWidget",
+            linkerSettings: [
+                .linkedFramework("Security"),
+            ]
+        ),
+        .testTarget(
+            name: "tradeManagerWidgetTests",
+            dependencies: ["tradeManagerWidget"]
         ),
     ]
 )

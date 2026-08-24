@@ -21,7 +21,7 @@ enum DisplayCurrency: String, CaseIterable, Identifiable {
 final class PortfolioViewModel: ObservableObject {
     @Published var holdings: [Holding] = [] {
         didSet {
-            Task { @MainActor in self.saveHoldings() }
+            saveHoldings()
         }
     }
     @Published var priceByTicker: [String: Double] = [:]
@@ -32,70 +32,86 @@ final class PortfolioViewModel: ObservableObject {
     @Published var usdToKrwRate: Double = 1350.0  // Default fallback rate
     @Published var predictionServerAvailable: Bool = false
 
-    @Published var apiKey: String = "" {
-        didSet {
-            Task { @MainActor in self.saveSetting(self.apiKey, forKey: Keys.apiKey) }
-        }
-    }
+    @Published var apiKey: String = ""
 
     @Published var selectedProviderType: StockQuoteProviderType = .finnhub {
         didSet {
-            Task { @MainActor in
-                self.saveSetting(self.selectedProviderType.rawValue, forKey: Keys.providerType)
-            }
+            saveSetting(selectedProviderType.rawValue, forKey: Keys.providerType)
+            apiKey = credentialStore.credential(for: selectedProviderType) ?? ""
+            invalidateQuoteState()
+            scheduleQuoteRefresh()
         }
     }
 
     @Published var displayCurrency: DisplayCurrency = .both {
         didSet {
-            Task { @MainActor in self.saveSetting(self.displayCurrency.rawValue, forKey: Keys.displayCurrency) }
+            saveSetting(displayCurrency.rawValue, forKey: Keys.displayCurrency)
         }
     }
 
     @Published var predictionServerURL: String = "http://localhost:8000" {
         didSet {
-            Task { @MainActor in self.saveSetting(self.predictionServerURL, forKey: Keys.predictionServerURL) }
+            saveSetting(predictionServerURL, forKey: Keys.predictionServerURL)
         }
     }
 
     @Published var predictionsEnabled: Bool = true {
         didSet {
-            Task { @MainActor in
-                UserDefaults.standard.set(self.predictionsEnabled, forKey: Keys.predictionsEnabled)
-            }
+            userDefaults.set(predictionsEnabled, forKey: Keys.predictionsEnabled)
         }
     }
 
     /// The currently active provider, rebuilt when provider type or API key changes
     var currentProvider: StockQuoteProvider {
-        selectedProviderType.makeProvider(apiKey: apiKey)
+        providerFactory(selectedProviderType, apiKey)
     }
 
+    private let userDefaults: UserDefaults
+    private let credentialStore: ProviderCredentialStoring
+    private let automaticallyRefreshQuotes: Bool
+    private let providerFactory: (StockQuoteProviderType, String) -> StockQuoteProvider
     private var timer: Timer?
+    private var quoteRefreshGeneration = 0
+    private var scheduledQuoteRefresh: Task<Void, Never>?
 
-    init() {
+    init(
+        userDefaults: UserDefaults = .standard,
+        credentialStore: ProviderCredentialStoring = KeychainProviderCredentialStore(),
+        startServices: Bool = true,
+        providerFactory: @escaping (StockQuoteProviderType, String) -> StockQuoteProvider = {
+            $0.makeProvider(apiKey: $1)
+        }
+    ) {
+        self.userDefaults = userDefaults
+        self.credentialStore = credentialStore
+        self.automaticallyRefreshQuotes = startServices
+        self.providerFactory = providerFactory
+
         loadHoldings()
-        apiKey = loadSetting(forKey: Keys.apiKey) ?? ""
         if let savedProvider = loadSetting(forKey: Keys.providerType),
            let provider = StockQuoteProviderType(rawValue: savedProvider) {
             selectedProviderType = provider
         }
+        migrateLegacyFinnhubCredential()
+        apiKey = credentialStore.credential(for: selectedProviderType) ?? ""
         if let savedCurrency = loadSetting(forKey: Keys.displayCurrency),
            let currency = DisplayCurrency(rawValue: savedCurrency) {
             displayCurrency = currency
         }
         predictionServerURL = loadSetting(forKey: Keys.predictionServerURL) ?? "http://localhost:8000"
-        predictionsEnabled = UserDefaults.standard.bool(forKey: Keys.predictionsEnabled)
+        predictionsEnabled = userDefaults.bool(forKey: Keys.predictionsEnabled)
         // Default to true if not set
-        if UserDefaults.standard.object(forKey: Keys.predictionsEnabled) == nil {
+        if userDefaults.object(forKey: Keys.predictionsEnabled) == nil {
             predictionsEnabled = true
         }
-        startAutoRefresh()
-        Task {
-            await refreshExchangeRate()
-            await refreshQuotes()
-            await checkPredictionServer()
-            await refreshPredictions()
+        if startServices {
+            startAutoRefresh()
+            Task {
+                await refreshExchangeRate()
+                await refreshQuotes()
+                await checkPredictionServer()
+                await refreshPredictions()
+            }
         }
     }
 
@@ -116,6 +132,8 @@ final class PortfolioViewModel: ObservableObject {
     }
 
     func refreshQuotes() async {
+        quoteRefreshGeneration &+= 1
+        let requestGeneration = quoteRefreshGeneration
         let tickers = holdings.map { $0.normalizedTicker }
         guard !tickers.isEmpty else {
             statusMessage = "No tickers configured"
@@ -123,13 +141,15 @@ final class PortfolioViewModel: ObservableObject {
         }
 
         let provider = currentProvider
-        if provider.requiresAPIKey && apiKey.isEmpty {
+        if provider.requiresAPIKey
+            && apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             statusMessage = "\(provider.displayName) API key required"
             return
         }
 
         do {
             let quotes = try await provider.fetchQuotes(tickers: tickers)
+            guard requestGeneration == quoteRefreshGeneration else { return }
             var nextPrices: [String: Double] = [:]
             var nextQuotes: [String: StockQuote] = [:]
             for (ticker, quote) in quotes {
@@ -144,8 +164,19 @@ final class PortfolioViewModel: ObservableObject {
             lastUpdated = Date()
             statusMessage = nil
         } catch {
+            guard requestGeneration == quoteRefreshGeneration else { return }
             statusMessage = "Refresh failed: \(error.localizedDescription)"
         }
+    }
+
+    func saveAPIKey() {
+        let persistenceError = persistCredential()
+        invalidateQuoteState()
+        if let persistenceError {
+            statusMessage = persistenceError
+            return
+        }
+        scheduleQuoteRefresh()
     }
 
     func totalValue() -> Double {
@@ -240,7 +271,7 @@ final class PortfolioViewModel: ObservableObject {
     }
 
     private func loadHoldings() {
-        guard let data = UserDefaults.standard.data(forKey: Keys.holdings) else {
+        guard let data = userDefaults.data(forKey: Keys.holdings) else {
             holdings = []
             return
         }
@@ -254,18 +285,65 @@ final class PortfolioViewModel: ObservableObject {
     private func saveHoldings() {
         do {
             let data = try JSONEncoder().encode(holdings)
-            UserDefaults.standard.set(data, forKey: Keys.holdings)
+            userDefaults.set(data, forKey: Keys.holdings)
         } catch {
             statusMessage = "Failed to save holdings"
         }
     }
 
     private func saveSetting(_ value: String, forKey key: String) {
-        UserDefaults.standard.set(value, forKey: key)
+        userDefaults.set(value, forKey: key)
     }
 
     private func loadSetting(forKey key: String) -> String? {
-        UserDefaults.standard.string(forKey: key)
+        userDefaults.string(forKey: key)
+    }
+
+    private func persistCredential() -> String? {
+        guard selectedProviderType.requiresAPIKey else { return nil }
+        do {
+            try credentialStore.setCredential(apiKey, for: selectedProviderType)
+            return nil
+        } catch {
+            return "Failed to save \(selectedProviderType.label) API key: \(error.localizedDescription)"
+        }
+    }
+
+    private func migrateLegacyFinnhubCredential() {
+        guard let legacyKey = loadSetting(forKey: Keys.legacyFinnhubAPIKey),
+              !legacyKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return
+        }
+
+        if credentialStore.credential(for: .finnhub) != nil {
+            userDefaults.removeObject(forKey: Keys.legacyFinnhubAPIKey)
+            return
+        }
+
+        do {
+            try credentialStore.setCredential(legacyKey, for: .finnhub)
+            userDefaults.removeObject(forKey: Keys.legacyFinnhubAPIKey)
+        } catch {
+            statusMessage = "Failed to migrate Finnhub API key: \(error.localizedDescription)"
+        }
+    }
+
+    private func invalidateQuoteState() {
+        quoteRefreshGeneration &+= 1
+        priceByTicker = [:]
+        quoteByTicker = [:]
+        lastUpdated = nil
+        statusMessage = nil
+    }
+
+    private func scheduleQuoteRefresh() {
+        guard automaticallyRefreshQuotes else { return }
+        scheduledQuoteRefresh?.cancel()
+        scheduledQuoteRefresh = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(500))
+            guard !Task.isCancelled else { return }
+            await self?.refreshQuotes()
+        }
     }
 
     func normalizeHoldings() {
@@ -279,7 +357,7 @@ final class PortfolioViewModel: ObservableObject {
 
 private enum Keys {
     static let holdings = "holdings"
-    static let apiKey = "finnhubApiKey"
+    static let legacyFinnhubAPIKey = "finnhubApiKey"
     static let providerType = "stockQuoteProviderType"
     static let displayCurrency = "displayCurrency"
     static let predictionServerURL = "predictionServerURL"

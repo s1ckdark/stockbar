@@ -12,12 +12,13 @@ struct StockQuote: Sendable {
 }
 
 /// Errors common to all providers
-enum StockQuoteProviderError: Error {
+enum StockQuoteProviderError: Error, Sendable {
     case missingAPIKey
     case invalidURL
     case invalidSymbol(String)
     case httpError(statusCode: Int, body: String?)
     case decodingError(String)
+    case providerError(provider: String, message: String)
     case unsupported(String)
 }
 
@@ -38,6 +39,8 @@ extension StockQuoteProviderError: LocalizedError {
             return "HTTP \(statusCode)"
         case .decodingError(let detail):
             return "Decoding failed: \(detail)"
+        case .providerError(let provider, let message):
+            return "\(provider): \(message)"
         case .unsupported(let detail):
             return detail
         }
@@ -63,7 +66,7 @@ protocol StockQuoteProvider: Sendable {
 }
 
 /// Identifies the selected provider and persists across launches
-enum StockQuoteProviderType: String, CaseIterable, Identifiable, Sendable {
+enum StockQuoteProviderType: String, CaseIterable, Identifiable, Sendable, Hashable {
     case finnhub = "Finnhub"
     case twelveData = "TwelveData"
     case yahooFinance = "YahooFinance"
@@ -85,8 +88,12 @@ enum StockQuoteProviderType: String, CaseIterable, Identifiable, Sendable {
         case .finnhub: return "Regular hours only"
         case .twelveData: return "Extended hours (prepost)"
         case .yahooFinance: return "Free, unofficial"
-        case .alpaca: return "24/5 coverage"
+        case .alpaca: return "24/5 (mixed real-time/delayed)"
         }
+    }
+
+    var requiresAPIKey: Bool {
+        self != .yahooFinance
     }
 
     func makeProvider(apiKey: String) -> StockQuoteProvider {

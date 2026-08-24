@@ -33,7 +33,12 @@ private struct SettingsTab: View {
                     }
 
                     if viewModel.currentProvider.requiresAPIKey {
-                        SecureField("API Key", text: $viewModel.apiKey)
+                        HStack {
+                            SecureField("API Key", text: $viewModel.apiKey)
+                            Button("Save") {
+                                viewModel.saveAPIKey()
+                            }
+                        }
                         Text(viewModel.currentProvider.apiKeyHint)
                             .font(.caption)
                             .foregroundStyle(.secondary)
